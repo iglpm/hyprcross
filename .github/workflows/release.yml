@@ -79,11 +79,11 @@ jobs:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           case "$RUST_TARGET" in
-            x86_64-pc-windows-gnu) prefix=x86_64-w64-mingw32 ;;
-            i686-pc-windows-gnu) prefix=i686-w64-mingw32 ;;
+            x86_64-pc-windows-gnu) prefix=x86_64-w64-mingw32; package=gcc-mingw-w64-x86-64 ;;
+            i686-pc-windows-gnu) prefix=i686-w64-mingw32; package=gcc-mingw-w64-i686 ;;
             *) exit 1 ;;
           esac
-          sudo apt-get install -y "gcc-mingw-w64-${prefix%%-*}"
+          sudo apt-get install -y "$package"
           target_key="${RUST_TARGET//-/_}"
           export "CC_$target_key=$prefix-gcc"
           export "AR_$target_key=$prefix-ar"
@@ -176,16 +176,18 @@ jobs:
         with:
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
-      - name: Publish hyprcross
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATESIO_TOKEN }}
         run: |
-          cargo publish -p hyprcross --token "${{ secrets.CRATESIO_TOKEN }}"
-
-      - name: Wait for crates.io index propagation
-        run: sleep 20
-
-      - name: Publish cargo-hyprcross
-        run: |
-          cargo publish -p cargo-hyprcross --token "${{ secrets.CRATESIO_TOKEN }}"
+          version="${RELEASE_TAG#v}"
+          for crate in hyprcross cargo-hyprcross; do
+            if cargo info --registry crates-io "$crate@$version" >/dev/null 2>&1; then
+              echo "$crate $version is already published"
+            else
+              cargo publish --locked -p "$crate"
+            fi
+          done
 
   publish:
     needs: build
@@ -212,7 +214,8 @@ jobs:
 
       - name: Generate release notes
         run: |
-          python3 scripts/generate_release_notes.py notes.md
+          GITHUB_REF_NAME="$RELEASE_TAG" python3 scripts/generate_release_notes.py notes.md
+          sed -i "s|https://github.com/runepm/hyprcross|https://github.com/$GITHUB_REPOSITORY|g" notes.md
           cat notes.md
 
       - name: Determine release type
