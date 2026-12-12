@@ -66,6 +66,7 @@ fn test_all_primary_targets() {
         ),
         ("wasm32-unknown-unknown", TargetArch::Wasm32, TargetOs::None),
         ("wasm32-wasip1", TargetArch::Wasm32, TargetOs::Wasi),
+        ("x86_64-unknown-none", TargetArch::X86_64, TargetOs::None),
         ("thumbv7em-none-eabihf", TargetArch::Arm, TargetOs::None),
     ];
 

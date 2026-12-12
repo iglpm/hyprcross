@@ -69,7 +69,7 @@ Install both the standalone `hyprcross` CLI and the `cargo hyprcross` subcommand
 cargo install --locked hyprcross cargo-hyprcross
 
 # Or a specific pre-release version:
-cargo install --locked hyprcross cargo-hyprcross --version 2027.0.0-rc.1
+cargo install --locked hyprcross cargo-hyprcross --version 2027.1.0-rc.1
 ```
 
 ### Pre-compiled Binaries
