@@ -25,6 +25,14 @@ pub(crate) fn llvm_tool(tool: &str, cwd: &Path) -> Option<PathBuf> {
 }
 
 fn bundled_llvm_tool(tool: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .and_then(|base| find_executable(&base.join("LLVM/bin").join(tool).to_string_lossy()))
+    {
+        return Some(path);
+    }
+
     [
         "/opt/homebrew/opt/llvm/bin",
         "/usr/local/opt/llvm/bin",

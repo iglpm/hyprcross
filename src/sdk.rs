@@ -11,13 +11,13 @@ use crate::builder::find_executable;
 use crate::targets::{TargetInfo, TargetOs};
 use crate::ui;
 
-pub const DEFAULT_SDK_REPO: &str = "https://github.com/runepm/sdks/releases/download/v2027.0.3";
-pub const FALLBACK_SDK_REPO: &str = "https://github.com/runepm/sdks/releases/download/v2027.0.2";
+pub const DEFAULT_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.0.3";
+pub const FALLBACK_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.0.2";
 
 pub const MACOS_SDK_PRIMARY_URL: &str =
-    "https://github.com/runepm/sdks/releases/download/v2027.0.3/MacOSX.sdk.tar.xz";
+    "https://github.com/iglsh/sdks/releases/download/v2027.0.3/MacOSX.sdk.tar.xz";
 pub const MACOS_SDK_FALLBACK_URL: &str =
-    "https://github.com/runepm/sdks/releases/download/v2027.0.2/MacOSX.sdk.tar.xz";
+    "https://github.com/iglsh/sdks/releases/download/v2027.0.2/MacOSX.sdk.tar.xz";
 
 #[derive(Debug, Clone)]
 pub struct TargetSdkDef {
@@ -349,6 +349,25 @@ pub fn is_valid_sdk(path: &Path) -> bool {
         || path.join("lib/arm64").is_dir()
 }
 
+/// Verify the runtime assets of managed SDKs, in addition to the generic
+/// directory markers used for custom SDK paths.
+fn is_valid_managed_sdk(triple: &str, path: &Path) -> bool {
+    if triple.ends_with("-apple-darwin") {
+        return ["usr/lib/libSystem.tbd", "usr/lib/libSystem.dylib"]
+            .iter()
+            .any(|file| path.join(file).is_file());
+    }
+    if triple.contains("-linux-musl") {
+        return ["usr/include", "include"]
+            .iter()
+            .any(|dir| path.join(dir).join("stdio.h").is_file())
+            && ["usr/lib", "lib"]
+                .iter()
+                .any(|dir| path.join(dir).join("libc.a").is_file());
+    }
+    is_valid_sdk(path)
+}
+
 /// Checks whether the target requires an external SDK to link.
 pub fn target_needs_sdk(target: &TargetInfo) -> bool {
     if target.is_host() || target.links_without_c_toolchain() {
@@ -427,7 +446,7 @@ pub fn ensure_sdk(target: &TargetInfo) -> Result<Option<PathBuf>> {
     }
 
     let sdk_path = std::path::absolute(sdk_path_for_target(&target.triple))?;
-    if is_valid_sdk(&sdk_path) {
+    if is_valid_managed_sdk(&target.triple, &sdk_path) {
         return Ok(Some(sdk_path));
     }
 
@@ -447,7 +466,15 @@ pub fn sdk_urls(triple: &str, def: Option<&TargetSdkDef>) -> (String, String) {
         return (url.trim().to_string(), url.trim().to_string());
     }
 
-    let repo = std::env::var("HYPRCROSS_SDK_REPO").unwrap_or_else(|_| DEFAULT_SDK_REPO.to_string());
+    if let Ok(repo) = std::env::var("HYPRCROSS_SDK_REPO")
+        && !repo.trim().is_empty()
+    {
+        let asset = def.map_or(triple, |sdk| sdk.dir_name);
+        let primary = format!("{}/{asset}.tar.xz", repo.trim().trim_end_matches('/'));
+        let fallback = format!("{FALLBACK_SDK_REPO}/{asset}.tar.xz");
+        return (primary, fallback);
+    }
+    let repo = DEFAULT_SDK_REPO;
     let repo_clean = repo.trim_end_matches('/');
 
     let fallback_repo = FALLBACK_SDK_REPO.trim_end_matches('/');
@@ -524,7 +551,7 @@ fn bootstrap_target_sdk(triple: &str, def: Option<&TargetSdkDef>, dest: &Path) -
     restore_tarball_symlinks(&tarball_path, dest)?;
     postprocess_installed_sdk(dest);
 
-    if !is_valid_sdk(dest) {
+    if !is_valid_managed_sdk(triple, dest) {
         bail!(
             "downloaded SDK at {} is incomplete or corrupted",
             dest.display()

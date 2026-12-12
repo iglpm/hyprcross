@@ -70,3 +70,35 @@ jobs:
 
       - name: Doctor
         run: cargo run --locked -- doctor
+
+  windows-native-sdk:
+    name: Windows native dependencies (${{ matrix.target }})
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          token: ${{ secrets.IGLBOT_TOKEN || github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools
+          targets: ${{ matrix.target }}
+      - name: Build Hyprcross
+        run: cargo build --locked --bin hyprcross
+      - name: Link C++ and system libraries from the published SDK
+        working-directory: tests/fixtures/native-sdk
+        env:
+          SDK_TARGET: ${{ matrix.target }}
+        run: |
+          & ../../../target/debug/hyprcross.exe build --builder cargo --target $env:SDK_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "target/$env:SDK_TARGET/debug/native-sdk-smoke")) {
+            throw "Target executable was not produced"
+          }

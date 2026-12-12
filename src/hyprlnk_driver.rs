@@ -148,12 +148,25 @@ fn link_named_hyprlnk(dir: &Path, exe: &Path) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn link_named_hyprlnk(dir: &Path, exe: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    // A hard link keeps pointing at an old binary after the original is replaced.
+    let metadata = exe.metadata().ok()?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    exe.hash(&mut hash);
+    metadata.len().hash(&mut hash);
+    metadata.modified().ok().hash(&mut hash);
+    let dir = dir.join(format!("{:016x}", hash.finish()));
     let link = dir.join("hyprlnk.exe");
     if link.is_file() {
         return Some(link);
     }
-    std::fs::create_dir_all(dir).ok()?;
-    let _ = std::fs::hard_link(exe, &link).or_else(|_| std::fs::copy(exe, &link).map(|_| ()));
+    std::fs::create_dir_all(&dir).ok()?;
+    if std::fs::hard_link(exe, &link).is_err() && !link.is_file() {
+        let temp = tempfile::NamedTempFile::new_in(&dir).ok()?;
+        std::fs::copy(exe, temp.path()).ok()?;
+        let _ = temp.persist_noclobber(&link);
+    }
     link.is_file().then_some(link)
 }
 

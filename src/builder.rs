@@ -78,9 +78,19 @@ impl Builder {
 
 /// The first `name` on PATH that is an executable file.
 pub fn find_executable(name: &str) -> Option<PathBuf> {
-    if name.contains(std::path::MAIN_SEPARATOR) {
-        let p = PathBuf::from(name);
-        return is_executable(&p).then_some(p);
+    let path = Path::new(name);
+    if path.components().count() > 1 {
+        if is_executable(path) {
+            return Some(path.to_owned());
+        }
+        #[cfg(windows)]
+        if path.extension().is_none() {
+            let exe = path.with_extension("exe");
+            if is_executable(&exe) {
+                return Some(exe);
+            }
+        }
+        return None;
     }
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {

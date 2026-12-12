@@ -41,3 +41,17 @@ LLVM lld does not provide these ELF emulations. Install GNU binutils for the tar
 On the native platform, point hyprcross at a complete installed SDK when a crate needs headers
 or libraries beyond the downloadable stubs. Use `HYPRCROSS_MACOS_SDK_PATH` on macOS and the
 general SDK path overrides for Windows.
+
+### Windows to Linux musl or macOS with native dependencies
+
+Install LLVM for Windows so Hyprcross can run Clang and Clang++. Hyprcross
+downloads the matching SDK from the [SDK releases](https://github.com/iglsh/sdks/releases).
+The musl SDK supplies libc and the GCC C++ headers and libraries. The macOS
+SDK supplies Apple framework stubs and libc++ headers. Build scripts using
+`cc` can pick these up through the target-specific compiler and flag variables.
+
+If the dependency needs a third-party library such as OpenSSL, enable its
+vendored build where available or supply a build of that library for the target.
+Use a target-specific `PKG_CONFIG_PATH_<target_with_underscores>` for its
+pkg-config files. If the crate expects the dependency inside the sysroot, use
+`HYPRCROSS_SDK_PATH_<TARGET>` with a sysroot that also includes the platform SDK.

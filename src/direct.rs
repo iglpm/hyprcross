@@ -137,6 +137,85 @@ fn native_sdk_flags(target: &TargetInfo, sdk: &Path) -> String {
     flags
 }
 
+/// A flattened SDK does not have a GCC installation for Clang to discover.
+fn native_sdk_cxx_flags(target: &TargetInfo, sdk: &Path) -> String {
+    use crate::targets::{TargetEnv, TargetOs};
+
+    let root = sdk.join("usr/include/c++");
+    let includes = if target.os == TargetOs::MacOS && root.join("v1/vector").is_file() {
+        vec![root.join("v1")]
+    } else if target.env == TargetEnv::Musl
+        && let Some(prefix) = target.tool_prefix()
+        && let Some(version) = std::fs::read_dir(&root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.join(&prefix).join("bits/c++config.h").is_file())
+            .max_by_key(|path| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .split('.')
+                    .filter_map(|part| part.parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            })
+    {
+        vec![
+            version.clone(),
+            version.join(&prefix),
+            version.join("backward"),
+        ]
+    } else {
+        return String::new();
+    };
+
+    let mut flags = String::from(" -nostdinc++");
+    for path in includes {
+        flags.push_str(" -isystem ");
+        flags.push_str(&shell_argument(&path.to_string_lossy()));
+    }
+    flags
+}
+
+fn native_library_search(flags: &mut Vec<String>, path: &Path) {
+    if path.is_dir() {
+        flags.push("-L".into());
+        flags.push(format!("native={}", path.display()));
+    }
+}
+
+/// A static musl Rust build uses the self-contained libc paired with its
+/// startup objects. SDK libraries must come after it in the native search.
+fn musl_self_contained_dir(
+    cwd: &Path,
+    target: &TargetInfo,
+    flags: &str,
+) -> Option<std::path::PathBuf> {
+    if flags.split('\x1f').any(|flag| {
+        let option = flag.trim_start_matches("-C").trim_start();
+        option == "link-self-contained=no"
+            || option
+                .strip_prefix("target-feature=")
+                .is_some_and(|features| features.split(',').any(|f| f == "-crt-static"))
+    }) {
+        return None;
+    }
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .current_dir(cwd)
+        .args(["--print", "target-libdir", "--target", &target.triple])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let directory =
+        Path::new(std::str::from_utf8(&output.stdout).ok()?.trim()).join("self-contained");
+    directory.join("libc.a").is_file().then_some(directory)
+}
+
 fn encoded_flags(existing: Option<&str>, plain: Option<&str>, additional: &[String]) -> String {
     let mut flags: Vec<String> = if let Some(encoded) = existing {
         encoded
@@ -339,6 +418,10 @@ impl<'a> DirectEngine<'a> {
             if let Some(clang_cpp) =
                 find_executable(&clang.with_file_name("clang++").to_string_lossy())
             {
+                let mut cxxflags = cflags.clone();
+                if let Some(sdk) = &maybe_sdk {
+                    cxxflags.push_str(&native_sdk_cxx_flags(self.target, sdk));
+                }
                 native_defaults(
                     &mut cmd,
                     triple,
@@ -346,7 +429,7 @@ impl<'a> DirectEngine<'a> {
                     "CXXFLAGS",
                     &clang_cpp,
                     clang_target,
-                    &cflags,
+                    &cxxflags,
                 )?;
             }
         }
@@ -435,8 +518,16 @@ impl<'a> DirectEngine<'a> {
                 rustc_flags.push(format!("-C link-arg=--dynamic-linker={loader}"));
             }
             if self.target.os == crate::targets::TargetOs::MacOS {
-                rustc_flags.push("-C link-arg=-syslibroot".into());
-                rustc_flags.push(format!("-C link-arg={}", sdk.display()));
+                // rustc invokes either a Darwin linker directly or a compiler driver.
+                // SDKROOT also covers an explicitly configured Apple toolchain.
+                if hyprlnk && explicit_linker.is_none() {
+                    rustc_flags.push("-C link-arg=-syslibroot".into());
+                    rustc_flags.push(format!("-C link-arg={}", sdk.display()));
+                } else if fallback_clang.is_some() {
+                    rustc_flags.push("-C link-arg=-isysroot".into());
+                    rustc_flags.push(format!("-C link-arg={}", sdk.display()));
+                }
+                native_library_search(&mut rustc_flags, &sdk.join("usr/lib"));
             } else if self.target.env == crate::targets::TargetEnv::Msvc {
                 let arch_candidates = match self.target.arch {
                     crate::targets::TargetArch::X86_64 => &["x86_64", "x64"][..],
@@ -480,24 +571,33 @@ impl<'a> DirectEngine<'a> {
             {
                 rustc_flags.push(format!("-C link-arg=--sysroot={}", sdk.display()));
                 let usr_lib = sdk.join("usr").join("lib");
-                if usr_lib.is_dir() {
-                    rustc_flags.push(format!("-C link-arg=-L{}", usr_lib.display()));
+                if self.target.env == crate::targets::TargetEnv::Musl
+                    && let Some(rust_lib) = musl_self_contained_dir(
+                        &cwd,
+                        self.target,
+                        &encoded_flags(existing, plain, &[]),
+                    )
+                {
+                    native_library_search(&mut rustc_flags, &rust_lib);
                 }
-                let lib_dir = sdk.join("lib");
-                if lib_dir.is_dir() {
-                    rustc_flags.push(format!("-C link-arg=-L{}", lib_dir.display()));
-                }
+                native_library_search(&mut rustc_flags, &usr_lib);
+                native_library_search(&mut rustc_flags, &sdk.join("lib"));
                 if self.target.os == crate::targets::TargetOs::Android {
                     let api21 = usr_lib.join("21");
-                    if api21.is_dir() {
-                        rustc_flags.push(format!("-C link-arg=-L{}", api21.display()));
-                    }
+                    native_library_search(&mut rustc_flags, &api21);
                 }
             } else if self.target.os == crate::targets::TargetOs::Windows {
                 let usr_lib = sdk.join("usr").join("lib");
-                if usr_lib.is_dir() {
-                    rustc_flags.push(format!("-C link-arg=-L{}", usr_lib.display()));
+                if self.target.env == crate::targets::TargetEnv::Musl
+                    && let Some(rust_lib) = musl_self_contained_dir(
+                        &cwd,
+                        self.target,
+                        &encoded_flags(existing, plain, &[]),
+                    )
+                {
+                    native_library_search(&mut rustc_flags, &rust_lib);
                 }
+                native_library_search(&mut rustc_flags, &usr_lib);
             } else if matches!(
                 self.target.os,
                 crate::targets::TargetOs::None | crate::targets::TargetOs::Wasi
@@ -510,10 +610,7 @@ impl<'a> DirectEngine<'a> {
                     target_lib = lib.join("wasm32-wasi");
                 }
                 for dir in [target_lib, lib, sdk.join("usr/lib")] {
-                    if dir.is_dir() {
-                        rustc_flags.push("-L".into());
-                        rustc_flags.push(format!("native={}", dir.display()));
-                    }
+                    native_library_search(&mut rustc_flags, &dir);
                 }
             }
         }
