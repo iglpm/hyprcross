@@ -10,6 +10,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+  pull-requests: write
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
@@ -40,12 +44,18 @@ jobs:
       # hyprlnk, which hyprcross links with, is a submodule.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt, llvm-tools
+
+      - name: Repair Cargo.lock if needed
+        uses: ./.github/actions/repair-lockfile
+        with:
+          token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
       - uses: Swatinem/rust-cache@v2
 
