@@ -181,6 +181,18 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATESIO_TOKEN }}
         run: |
           version="${RELEASE_TAG#v}"
+          for dependency in hyprlnk; do
+            for attempt in {1..120}; do
+              if cargo info --registry crates-io "$dependency@$version" >/dev/null 2>&1; then
+                break
+              fi
+              if [[ "$attempt" == 120 ]]; then
+                echo "::error::$dependency $version is not available on crates.io"
+                exit 1
+              fi
+              sleep 15
+            done
+          done
           for crate in hyprcross cargo-hyprcross; do
             if cargo info --registry crates-io "$crate@$version" >/dev/null 2>&1; then
               echo "$crate $version is already published"
