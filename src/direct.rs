@@ -267,7 +267,7 @@ impl<'a> DirectEngine<'a> {
             && self.target.env != crate::targets::TargetEnv::Msvc
             && self.target.os != crate::targets::TargetOs::None
             && self.target.os != crate::targets::TargetOs::Wasi)
-            .then(|| target_clang.as_ref())
+            .then_some(target_clang.as_ref())
             .flatten();
 
         if explicit_linker.is_none() {
@@ -372,12 +372,11 @@ impl<'a> DirectEngine<'a> {
                 if !ranlib_keys
                     .iter()
                     .any(|key| command_env(&cmd, key).is_some())
+                    && let Some(ranlib) = crate::native_tools::ranlib(&ar, &cwd)?
                 {
-                    if let Some(ranlib) = crate::native_tools::ranlib(&ar, &cwd)? {
-                        cmd.env(&ranlib_keys[0], &ranlib)
-                            .env(&ranlib_keys[1], &ranlib)
-                            .env("RANLIB", &ranlib);
-                    }
+                    cmd.env(&ranlib_keys[0], &ranlib)
+                        .env(&ranlib_keys[1], &ranlib)
+                        .env("RANLIB", &ranlib);
                 }
             }
         }

@@ -61,7 +61,7 @@ pub(crate) fn target_clang(tool: &Path, triple: &str) -> anyhow::Result<PathBuf>
         let target = shell_argument(&format!("--target={triple}"));
         let script = format!("#!/bin/sh\nexec {compiler} {target} \"$@\"\n");
         let name = tool.file_name().unwrap_or(tool.as_os_str());
-        return unix_adapter(name, &script, tool);
+        unix_adapter(name, &script, tool)
     }
     #[cfg(not(unix))]
     {
@@ -109,10 +109,10 @@ pub(crate) fn archiver(target: &TargetInfo, cwd: &Path) -> anyhow::Result<PathBu
     {
         return Ok(ar);
     }
-    if target.is_host() || !cfg!(target_os = "macos") {
-        if let Some(ar) = find_executable("ar") {
-            return Ok(ar);
-        }
+    if (target.is_host() || !cfg!(target_os = "macos"))
+        && let Some(ar) = find_executable("ar")
+    {
+        return Ok(ar);
     }
     anyhow::bail!(
         "{} needs a target-compatible archiver; install Rust's llvm-tools component or configure AR_{} (the macOS ar/ranlib cannot archive ELF/COFF objects)",
@@ -139,7 +139,7 @@ pub(crate) fn ranlib(ar: &Path, cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
     {
         let quoted = shell_argument(&ar.to_string_lossy());
         let script = format!("#!/bin/sh\nexec {quoted} s \"$@\"\n");
-        return unix_adapter("ranlib".as_ref(), &script, ar).map(Some);
+        unix_adapter("ranlib".as_ref(), &script, ar).map(Some)
     }
     #[cfg(not(unix))]
     Ok(None)
