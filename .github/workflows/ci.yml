@@ -93,11 +93,12 @@ jobs:
       - name: Build Hyprcross
         run: cargo build --locked --bin hyprcross
       - name: Link C++ and system libraries from the published SDK
+        timeout-minutes: 10
         working-directory: tests/fixtures/native-sdk
         env:
           SDK_TARGET: ${{ matrix.target }}
         run: |
-          & ../../../target/debug/hyprcross.exe build --builder cargo --target $env:SDK_TARGET
+          & ../../../target/debug/hyprcross.exe build --verbose --builder cargo --target $env:SDK_TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "target/$env:SDK_TARGET/debug/native-sdk-smoke")) {
             throw "Target executable was not produced"

@@ -530,6 +530,7 @@ fn bootstrap_target_sdk(triple: &str, def: Option<&TargetSdkDef>, dest: &Path) -
     let extract_dir = temp_dir.path().join("extracted");
     fs::create_dir_all(&extract_dir).context("cannot create SDK extraction directory")?;
 
+    ui::trace(format!("extracting {}", tarball_path.display()));
     extract_tarball(&tarball_path, &extract_dir)?;
 
     let source_sdk = find_extracted_sdk(&extract_dir)?;
@@ -583,10 +584,47 @@ fn postprocess_installed_sdk(dest: &Path) {
     }
 }
 
+fn sdk_tool(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(tool) = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join("System32").join(format!("{name}.exe")))
+        .filter(|tool| tool.is_file())
+    {
+        return Some(tool);
+    }
+    find_executable(name)
+}
+
+/// GNU tar treats a colon in the archive operand as a remote host separator.
+/// Start in the temporary directory and pass only the archive's file name.
+fn tar_command(tarball: &Path, flags: &str) -> Result<Command> {
+    let tar = sdk_tool("tar").context("`tar` executable not found to extract SDK archive")?;
+    let path = std::path::absolute(tarball)?;
+    let mut command = Command::new(tar);
+    command
+        .current_dir(path.parent().context("SDK archive has no parent")?)
+        .arg(flags)
+        .arg(path.file_name().context("SDK archive has no name")?);
+    Ok(command)
+}
+
 fn download_file(url: &str, dest: &Path) -> Result<()> {
-    if find_executable("curl").is_some() {
-        let status = Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "--retry-connrefused", "-o"])
+    if let Some(curl) = sdk_tool("curl") {
+        let status = Command::new(curl)
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "180",
+                "--retry",
+                "2",
+                "--retry-max-time",
+                "360",
+                "--retry-connrefused",
+                "-o",
+            ])
             .arg(dest)
             .arg(url)
             .status()
@@ -597,9 +635,9 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
         bail!("curl exited with code {:?}", status.code());
     }
 
-    if find_executable("wget").is_some() {
-        let status = Command::new("wget")
-            .args(["-q", "--tries=3", "-O"])
+    if let Some(wget) = find_executable("wget") {
+        let status = Command::new(wget)
+            .args(["-q", "--tries=3", "--timeout=30", "-O"])
             .arg(dest)
             .arg(url)
             .status()
@@ -614,8 +652,9 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
     {
         if find_executable("powershell").is_some() {
             let script = format!(
-                "Invoke-WebRequest -Uri '{url}' -OutFile '{}'",
-                dest.display()
+                "Invoke-WebRequest -TimeoutSec 180 -Uri '{}' -OutFile '{}'",
+                url.replace('\'', "''"),
+                dest.to_string_lossy().replace('\'', "''")
             );
             let status = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &script])
@@ -631,13 +670,13 @@ fn download_file(url: &str, dest: &Path) -> Result<()> {
 }
 
 fn extract_tarball(tarball: &Path, dest: &Path) -> Result<()> {
-    if find_executable("tar").is_some() {
+    {
         #[cfg(any(windows, target_os = "macos"))]
         {
             // On Windows and macOS (APFS case-insensitive by default), bsdtar can fail when creating
             // symlinks or clobbering case-variant symlinks (e.g. kernel32.lib -> kernel32.Lib).
             // Exclude symlinks during tar extraction; restore_tarball_symlinks will recreate them safely.
-            let list_out = Command::new("tar").args(["-tvf"]).arg(tarball).output();
+            let list_out = tar_command(tarball, "-tvf")?.output();
             let mut exclude_file: Option<tempfile::NamedTempFile> = None;
             if let Ok(lo) = list_out
                 && lo.status.success()
@@ -665,8 +704,8 @@ fn extract_tarball(tarball: &Path, dest: &Path) -> Result<()> {
                 }
             }
 
-            let mut cmd = Command::new("tar");
-            cmd.args(["-xf"]).arg(tarball).args(["-C"]).arg(dest);
+            let mut cmd = tar_command(tarball, "-xf")?;
+            cmd.arg("-C").arg(dest);
             if let Some(ref ef) = exclude_file {
                 cmd.arg("--exclude-from").arg(ef.path());
             }
@@ -687,10 +726,8 @@ fn extract_tarball(tarball: &Path, dest: &Path) -> Result<()> {
 
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let output = Command::new("tar")
-                .args(["-xf"])
-                .arg(tarball)
-                .args(["-C"])
+            let output = tar_command(tarball, "-xf")?
+                .arg("-C")
                 .arg(dest)
                 .output()
                 .context("failed to invoke tar")?;
@@ -705,7 +742,6 @@ fn extract_tarball(tarball: &Path, dest: &Path) -> Result<()> {
             );
         }
     }
-    bail!("`tar` executable not found on PATH to extract SDK archive")
 }
 
 #[cfg(windows)]
@@ -719,12 +755,7 @@ fn create_windows_junction(link: &Path, target: &Path) -> bool {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn restore_tarball_symlinks(tarball: &Path, dest: &Path) -> Result<()> {
-    if find_executable("tar").is_none() {
-        return Ok(());
-    }
-    let output = Command::new("tar")
-        .args(["-tvf"])
-        .arg(tarball)
+    let output = tar_command(tarball, "-tvf")?
         .output()
         .context("failed to list archive contents with tar -tvf")?;
     if !output.status.success() {
