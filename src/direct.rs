@@ -2,14 +2,165 @@
 //! one) as its linker driver and an emulator as its runner.
 
 use anyhow::Result;
+use std::path::Path;
 use std::process::Command;
 
 use crate::builder::{Builder, BuilderKind, find_executable};
 use crate::config::Config;
 use crate::hyprlnk_driver;
+use crate::native_tools::shell_argument;
 use crate::qemu;
 use crate::targets::TargetInfo;
 use crate::ui;
+
+fn command_env(cmd: &Command, key: &str) -> Option<std::ffi::OsString> {
+    cmd.get_envs()
+        .find(|(name, _)| *name == std::ffi::OsStr::new(key))
+        .map(|(_, value)| value.map(ToOwned::to_owned))
+        .unwrap_or_else(|| std::env::var_os(key))
+}
+fn native_defaults(
+    cmd: &mut Command,
+    triple: &str,
+    tool: &str,
+    flags: &str,
+    program: &Path,
+    clang_target: &str,
+    defaults: &str,
+) -> Result<()> {
+    let normalized = triple.replace(['-', '.'], "_");
+    let keys = [
+        format!("{tool}_{triple}"),
+        format!("{tool}_{normalized}"),
+        format!("TARGET_{tool}"),
+        tool.to_owned(),
+    ];
+    if keys.iter().any(|key| command_env(cmd, key).is_some()) {
+        return Ok(());
+    }
+    let program = crate::native_tools::target_clang(program, clang_target)?;
+    cmd.env(&keys[0], &program).env(&keys[1], &program);
+    let flag_keys = [format!("{flags}_{triple}"), format!("{flags}_{normalized}")];
+    let existing = flag_keys
+        .iter()
+        .find_map(|key| command_env(cmd, key))
+        .unwrap_or_default();
+    let combined = format!("{defaults} {}", existing.to_string_lossy());
+    cmd.env(&flag_keys[0], &combined)
+        .env(&flag_keys[1], &combined);
+    if command_env(cmd, "CC_SHELL_ESCAPED_FLAGS").is_none() {
+        cmd.env("CC_SHELL_ESCAPED_FLAGS", "1");
+    }
+    Ok(())
+}
+
+fn pkg_config_defaults(cmd: &mut Command, target: &TargetInfo, sdk: &Path) -> Result<()> {
+    let normalized = target.triple.replace('-', "_");
+    let configured = |key| {
+        [
+            format!("{key}_{}", target.triple),
+            format!("{key}_{normalized}"),
+            format!("TARGET_{key}"),
+        ]
+        .iter()
+        .any(|key| command_env(cmd, key).is_some())
+    };
+    // A caller-supplied executable or sysroot can own the complete search configuration.
+    if ["PKG_CONFIG", "PKG_CONFIG_SYSROOT_DIR"]
+        .into_iter()
+        .any(|key| configured(key) || command_env(cmd, key).is_some())
+    {
+        return Ok(());
+    }
+
+    // An unqualified PKG_CONFIG_PATH commonly points at host libraries. Override it
+    // only for this target, so host build dependencies keep their normal search path.
+    let search_path = !configured("PKG_CONFIG_PATH");
+    let library_path = !configured("PKG_CONFIG_LIBDIR");
+    cmd.env(format!("PKG_CONFIG_SYSROOT_DIR_{normalized}"), sdk);
+    if search_path {
+        cmd.env(format!("PKG_CONFIG_PATH_{normalized}"), "");
+    }
+    if library_path {
+        let multiarch_dir = target.tool_prefix().map(|prefix| {
+            let prefix = if prefix == "i686-linux-gnu" {
+                "i386-linux-gnu"
+            } else {
+                &prefix
+            };
+            sdk.join("usr/lib").join(prefix).join("pkgconfig")
+        });
+        let directories = ["usr/lib", "usr/lib64", "usr/share", "lib", "lib64", "share"];
+        let paths = multiarch_dir
+            .into_iter()
+            .chain(std::iter::once(
+                sdk.join("lib").join(&target.triple).join("pkgconfig"),
+            ))
+            .chain(directories.map(|dir| sdk.join(dir).join("pkgconfig")));
+        cmd.env(
+            format!("PKG_CONFIG_LIBDIR_{normalized}"),
+            std::env::join_paths(paths)?,
+        );
+    }
+    Ok(())
+}
+
+fn native_sdk_flags(target: &TargetInfo, sdk: &Path) -> String {
+    use crate::targets::TargetOs;
+
+    let sdk_arg = shell_argument(&sdk.to_string_lossy());
+    let mut flags = if target.os == TargetOs::MacOS {
+        format!("-isysroot {sdk_arg}")
+    } else {
+        format!("--sysroot={sdk_arg}")
+    };
+
+    if target.os == TargetOs::Windows {
+        // Clang's Windows drivers do not infer a flattened SDK's include paths.
+        for sub in [
+            "usr/include",
+            "include",
+            "crt/include",
+            "sdk/include/ucrt",
+            "sdk/include/shared",
+            "sdk/include/um",
+        ] {
+            let include = sdk.join(sub);
+            if include.is_dir() {
+                flags.push_str(&format!(
+                    " -isystem {}",
+                    shell_argument(&include.to_string_lossy())
+                ));
+            }
+        }
+    }
+    flags
+}
+
+fn encoded_flags(existing: Option<&str>, plain: Option<&str>, additional: &[String]) -> String {
+    let mut flags: Vec<String> = if let Some(encoded) = existing {
+        encoded
+            .split('\x1f')
+            .filter(|flag| !flag.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        plain
+            .unwrap_or("")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    for flag in additional {
+        if let Some(value) = flag.strip_prefix("-C ") {
+            flags.push("-C".into());
+            flags.push(value.to_owned());
+        } else {
+            flags.push(flag.clone());
+        }
+    }
+    flags.join("\x1f")
+}
 
 pub struct DirectEngine<'a> {
     pub target: &'a TargetInfo,
@@ -73,35 +224,30 @@ impl<'a> DirectEngine<'a> {
         let mut cmd = Command::new(&self.builder.path);
         cmd.args(self.builder.args(subcommand, triple, self.use_hyprlnk));
         cmd.args(extra_args);
+        let tc = self.config.get_target(triple);
+        for (key, value) in self
+            .config
+            .build
+            .env
+            .iter()
+            .chain(tc.into_iter().flat_map(|t| t.env.iter()))
+        {
+            cmd.env(key, value);
+        }
 
         // Without a linker named for it, rustc links a cross target with the host's `cc`, which
         // can't. Name the target's C compiler: Igel makes it hyprlnk's driver, Cargo runs it.
         let driver = (!self.target.is_host())
             .then(|| host_c_compiler(self.target))
             .flatten();
-        let fallback_clang = (!self.target.is_host()
-            && !hyprlnk
-            && driver.is_none()
-            && self.target.env != crate::targets::TargetEnv::Msvc
-            && self.target.os != crate::targets::TargetOs::None
-            && self.target.os != crate::targets::TargetOs::Wasi)
-            .then(|| find_executable("clang"))
-            .flatten();
-
-        if std::env::var_os(&linker_var).is_none() {
-            if let Some(cc) = &driver {
-                cmd.env(&linker_var, cc);
-            } else if let Some(clang) = &fallback_clang {
-                cmd.env(&linker_var, clang);
-            }
-        }
-
         let clang_target = match triple.as_str() {
             "x86_64-pc-windows-gnu" => "x86_64-w64-mingw32",
             "i686-pc-windows-gnu" => "i686-w64-mingw32",
             "x86_64-pc-windows-gnullvm" => "x86_64-w64-windows-gnu",
             "aarch64-pc-windows-gnullvm" => "aarch64-w64-windows-gnu",
             "x86_64-unknown-freebsd" => "x86_64-unknown-freebsd14.0",
+            "x86_64-unknown-none" => "x86_64-unknown-none-elf",
+            "riscv32imc-unknown-none-elf" => "riscv32-unknown-none-elf",
             "riscv64gc-unknown-linux-musl" => "riscv64-unknown-linux-musl",
             "riscv64gc-unknown-linux-gnu" => "riscv64-unknown-linux-gnu",
             "powerpc64le-unknown-linux-musl" => "powerpc64le-unknown-linux-musl",
@@ -110,6 +256,28 @@ impl<'a> DirectEngine<'a> {
             _ => triple.as_str(),
         };
 
+        let explicit_linker = command_env(&cmd, &linker_var);
+        let target_clang = (subcommand != "clean")
+            .then(|| crate::native_tools::clang_for_target(clang_target))
+            .flatten();
+        let fallback_clang = (!self.target.is_host()
+            && !hyprlnk
+            && driver.is_none()
+            && explicit_linker.is_none()
+            && self.target.env != crate::targets::TargetEnv::Msvc
+            && self.target.os != crate::targets::TargetOs::None
+            && self.target.os != crate::targets::TargetOs::Wasi)
+            .then_some(target_clang.as_ref())
+            .flatten();
+
+        if explicit_linker.is_none() {
+            if let Some(cc) = &driver {
+                cmd.env(&linker_var, cc);
+            } else if let Some(clang) = &fallback_clang {
+                cmd.env(&linker_var, clang);
+            }
+        }
+
         // Ensure the target SDK is available for linking
         let maybe_sdk = if subcommand != "clean" {
             crate::sdk::ensure_sdk(self.target)?
@@ -117,6 +285,9 @@ impl<'a> DirectEngine<'a> {
             None
         };
 
+        let sdk_flags = maybe_sdk
+            .as_ref()
+            .map(|sdk| native_sdk_flags(self.target, sdk));
         if let Some(sdk) = &maybe_sdk {
             if self.target.os == crate::targets::TargetOs::MacOS {
                 cmd.env("SDKROOT", sdk);
@@ -124,54 +295,93 @@ impl<'a> DirectEngine<'a> {
             cmd.env("HYPRCROSS_SDK_PATH", sdk);
             let sdk_key = format!("HYPRCROSS_SDK_PATH_{key}");
             cmd.env(sdk_key, sdk);
-
-            let triple_underscore = triple.replace(['-', '.'], "_");
-            if let Some(clang) = find_executable("clang") {
-                let clang_path = clang.display().to_string();
-                let mut cflags = if self.target.os == crate::targets::TargetOs::MacOS {
-                    format!("--target={clang_target} -isysroot {}", sdk.display())
-                } else {
-                    format!("--target={clang_target} --sysroot={}", sdk.display())
-                };
-
-                if self.target.os == crate::targets::TargetOs::Windows {
-                    // Clang's Windows drivers do not infer a flattened SDK's include paths.
-                    for sub in [
-                        "usr/include",
-                        "include",
-                        "crt/include",
-                        "sdk/include/ucrt",
-                        "sdk/include/shared",
-                        "sdk/include/um",
-                    ] {
-                        let include = sdk.join(sub);
-                        if include.is_dir() {
-                            cflags.push_str(&format!(" -isystem {}", include.display()));
-                        }
+            if !self.target.is_host() {
+                pkg_config_defaults(&mut cmd, self.target, sdk)?;
+                if let Some(flags) = &sdk_flags {
+                    let key = "BINDGEN_EXTRA_CLANG_ARGS";
+                    let normalized = triple.replace('-', "_");
+                    let target_key = format!("{key}_{normalized}");
+                    if [key, &format!("{key}_{triple}"), &target_key]
+                        .iter()
+                        .all(|key| command_env(&cmd, key).is_none())
+                    {
+                        cmd.env(target_key, flags);
                     }
                 }
-
-                cmd.env(format!("CC_{triple}"), &clang_path);
-                cmd.env(format!("CC_{triple_underscore}"), &clang_path);
-                cmd.env(format!("CFLAGS_{triple}"), &cflags);
-                cmd.env(format!("CFLAGS_{triple_underscore}"), &cflags);
-
-                if let Some(clang_cpp) = find_executable("clang++") {
-                    let cpp_path = clang_cpp.display().to_string();
-                    cmd.env(format!("CXX_{triple}"), &cpp_path);
-                    cmd.env(format!("CXX_{triple_underscore}"), &cpp_path);
-                    cmd.env(format!("CXXFLAGS_{triple}"), &cflags);
-                    cmd.env(format!("CXXFLAGS_{triple_underscore}"), &cflags);
-                }
-            }
-            if let Some(ar) = find_executable("llvm-ar").or_else(|| find_executable("ar")) {
-                let ar_path = ar.display().to_string();
-                cmd.env(format!("AR_{triple}"), &ar_path);
-                cmd.env(format!("AR_{triple_underscore}"), &ar_path);
             }
         }
 
-        if hyprlnk && self.builder.kind == BuilderKind::Cargo {
+        if let Some(clang) = &target_clang
+            && (maybe_sdk.is_some() || !self.target.is_host())
+        {
+            let mut cflags = format!("--target={clang_target}");
+            match triple.as_str() {
+                "riscv32imc-unknown-none-elf" => cflags.push_str(" -march=rv32imc -mabi=ilp32"),
+                "x86_64-unknown-none" => cflags.push_str(
+                    " -ffreestanding -mno-red-zone -mno-mmx -mno-sse -msoft-float -mcmodel=kernel",
+                ),
+                _ => {}
+            }
+            if let Some(flags) = &sdk_flags {
+                cflags.push(' ');
+                cflags.push_str(flags);
+            }
+
+            native_defaults(
+                &mut cmd,
+                triple,
+                "CC",
+                "CFLAGS",
+                clang,
+                clang_target,
+                &cflags,
+            )?;
+            if let Some(clang_cpp) =
+                find_executable(&clang.with_file_name("clang++").to_string_lossy())
+            {
+                native_defaults(
+                    &mut cmd,
+                    triple,
+                    "CXX",
+                    "CXXFLAGS",
+                    &clang_cpp,
+                    clang_target,
+                    &cflags,
+                )?;
+            }
+        }
+
+        if subcommand != "clean" && (maybe_sdk.is_some() || !self.target.is_host()) {
+            let triple_underscore = triple.replace(['-', '.'], "_");
+            let ar_keys = [
+                format!("AR_{triple}"),
+                format!("AR_{triple_underscore}"),
+                "TARGET_AR".into(),
+                "AR".into(),
+            ];
+            if !ar_keys.iter().any(|key| command_env(&cmd, key).is_some())
+                && let Ok(ar) = crate::native_tools::archiver(self.target, &cwd)
+            {
+                cmd.env(&ar_keys[0], &ar).env(&ar_keys[1], &ar);
+                let ranlib_keys = [
+                    format!("RANLIB_{triple}"),
+                    format!("RANLIB_{triple_underscore}"),
+                    "TARGET_RANLIB".into(),
+                    "RANLIB".into(),
+                ];
+                if !ranlib_keys
+                    .iter()
+                    .any(|key| command_env(&cmd, key).is_some())
+                    && let Some(ranlib) = crate::native_tools::ranlib(&ar, &cwd)?
+                {
+                    cmd.env(&ranlib_keys[0], &ranlib)
+                        .env(&ranlib_keys[1], &ranlib)
+                        .env("RANLIB", &ranlib);
+                }
+            }
+        }
+
+        if hyprlnk && explicit_linker.is_none() && self.builder.kind == BuilderKind::Cargo {
             match hyprlnk_driver::linker_for_cargo() {
                 Some(linker) => {
                     cmd.env(&linker_var, linker);
@@ -191,7 +401,28 @@ impl<'a> DirectEngine<'a> {
         }
 
         let mut rustc_flags = Vec::new();
+        let existing = command_env(&cmd, "CARGO_ENCODED_RUSTFLAGS");
+        let plain = command_env(&cmd, "RUSTFLAGS")
+            .or_else(|| command_env(&cmd, &format!("CARGO_TARGET_{key}_RUSTFLAGS")));
+        let existing = existing.as_ref().and_then(|v| v.to_str());
+        let plain = plain.as_ref().and_then(|v| v.to_str());
+        if subcommand != "clean"
+            && !self.target.is_host()
+            && self.target.os == crate::targets::TargetOs::Windows
+            && self.target.env == crate::targets::TargetEnv::Gnu
+            && !encoded_flags(existing, plain, &[])
+                .split('\x1f')
+                .any(|flag| flag.trim_start_matches("-C").starts_with("dlltool="))
+            && self
+                .target
+                .tool_prefix()
+                .is_some_and(|prefix| find_executable(&format!("{prefix}-dlltool")).is_none())
+            && let Some(dlltool) = crate::native_tools::llvm_tool("llvm-dlltool", &cwd)
+        {
+            rustc_flags.push(format!("-C dlltool={}", dlltool.display()));
+        }
         if hyprlnk
+            && explicit_linker.is_none()
             && self.builder.kind == BuilderKind::Cargo
             && let Some(flavor) =
                 sdk_linker_flavor(self.target, maybe_sdk.is_some(), driver.is_some())
@@ -204,10 +435,8 @@ impl<'a> DirectEngine<'a> {
                 rustc_flags.push(format!("-C link-arg=--dynamic-linker={loader}"));
             }
             if self.target.os == crate::targets::TargetOs::MacOS {
-                rustc_flags.push(format!(
-                    "-C link-arg=-syslibroot -C link-arg={}",
-                    sdk.display()
-                ));
+                rustc_flags.push("-C link-arg=-syslibroot".into());
+                rustc_flags.push(format!("-C link-arg={}", sdk.display()));
             } else if self.target.env == crate::targets::TargetEnv::Msvc {
                 let arch_candidates = match self.target.arch {
                     crate::targets::TargetArch::X86_64 => &["x86_64", "x64"][..],
@@ -269,6 +498,23 @@ impl<'a> DirectEngine<'a> {
                 if usr_lib.is_dir() {
                     rustc_flags.push(format!("-C link-arg=-L{}", usr_lib.display()));
                 }
+            } else if matches!(
+                self.target.os,
+                crate::targets::TargetOs::None | crate::targets::TargetOs::Wasi
+            ) {
+                // These targets use rustc's self-contained linker. Make optional SDK
+                // libraries discoverable without replacing rustc's own sysroot.
+                let lib = sdk.join("lib");
+                let mut target_lib = lib.join(triple);
+                if triple == "wasm32-wasip1" && !target_lib.is_dir() {
+                    target_lib = lib.join("wasm32-wasi");
+                }
+                for dir in [target_lib, lib, sdk.join("usr/lib")] {
+                    if dir.is_dir() {
+                        rustc_flags.push("-L".into());
+                        rustc_flags.push(format!("native={}", dir.display()));
+                    }
+                }
             }
         }
 
@@ -297,13 +543,10 @@ impl<'a> DirectEngine<'a> {
             }
         }
         if !rustc_flags.is_empty() {
-            let flag = rustc_flags.join(" ");
-            let combined = match std::env::var("RUSTFLAGS") {
-                Ok(existing) if !existing.trim().is_empty() => format!("{existing} {flag}"),
-                _ => flag.clone(),
-            };
-            cmd.env("RUSTFLAGS", combined);
-            cmd.env(format!("CARGO_TARGET_{key}_RUSTFLAGS"), flag);
+            cmd.env(
+                "CARGO_ENCODED_RUSTFLAGS",
+                encoded_flags(existing, plain, &rustc_flags),
+            );
         }
 
         if matches!(subcommand, "test" | "run" | "bench") {
@@ -323,16 +566,6 @@ impl<'a> DirectEngine<'a> {
             }
         }
 
-        let tc = self.config.get_target(triple);
-        for (k, v) in self
-            .config
-            .build
-            .env
-            .iter()
-            .chain(tc.map(|t| t.env.iter()).into_iter().flatten())
-        {
-            cmd.env(k, v);
-        }
         Ok(cmd)
     }
 
@@ -356,6 +589,87 @@ fn sdk_linker_flavor(target: &TargetInfo, has_sdk: bool, has_driver: bool) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pkg_config_uses_target_sdk_without_leaking_host_paths() {
+        let target = TargetInfo::parse("aarch64-unknown-linux-gnu");
+        let sdk = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("unused");
+        cmd.env_remove("PKG_CONFIG");
+        cmd.env_remove("PKG_CONFIG_SYSROOT_DIR");
+        cmd.env("PKG_CONFIG_PATH", "host-path");
+        cmd.env("PKG_CONFIG_LIBDIR", "host-libdir");
+
+        pkg_config_defaults(&mut cmd, &target, sdk.path()).unwrap();
+
+        let child_env: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        let value = |key| child_env[std::ffi::OsStr::new(key)].unwrap();
+        assert_eq!(value("PKG_CONFIG_PATH"), "host-path");
+        assert_eq!(value("PKG_CONFIG_LIBDIR"), "host-libdir");
+        assert_eq!(value("PKG_CONFIG_PATH_aarch64_unknown_linux_gnu"), "");
+        assert_eq!(
+            value("PKG_CONFIG_SYSROOT_DIR_aarch64_unknown_linux_gnu"),
+            sdk.path()
+        );
+        let paths = std::env::split_paths(value("PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu"));
+        assert!(
+            paths
+                .into_iter()
+                .any(|path| path == sdk.path().join("usr/lib/aarch64-linux-gnu/pkgconfig"))
+        );
+    }
+
+    #[test]
+    fn pkg_config_respects_a_configured_target_tool() {
+        let target = TargetInfo::parse("aarch64-unknown-linux-gnu");
+        let mut cmd = Command::new("unused");
+        cmd.env("TARGET_PKG_CONFIG", "custom-pkg-config");
+        pkg_config_defaults(&mut cmd, &target, Path::new("sdk")).unwrap();
+        assert_eq!(cmd.get_envs().count(), 1);
+    }
+
+    #[test]
+    fn encoded_flags_preserve_existing_tokens_and_sdk_spaces() {
+        let encoded = encoded_flags(
+            Some("--cfg\x1ffeature=\"hello there\""),
+            Some("ignored"),
+            &["-C link-arg=--sysroot=/SDK path".into()],
+        );
+        assert_eq!(
+            encoded.split('\x1f').collect::<Vec<_>>(),
+            [
+                "--cfg",
+                "feature=\"hello there\"",
+                "-C",
+                "link-arg=--sysroot=/SDK path"
+            ]
+        );
+    }
+    #[test]
+    fn explicit_native_tool_and_flags_are_preserved() {
+        let mut cmd = Command::new("unused");
+        cmd.env("CC_aarch64_unknown_linux_gnu", "custom-gcc");
+        cmd.env("CFLAGS_aarch64_unknown_linux_gnu", "--sysroot=/custom");
+        native_defaults(
+            &mut cmd,
+            "aarch64-unknown-linux-gnu",
+            "CC",
+            "CFLAGS",
+            Path::new("clang"),
+            "aarch64-unknown-linux-gnu",
+            "--target=other",
+        )
+        .unwrap();
+        assert_eq!(
+            command_env(&cmd, "CC_aarch64_unknown_linux_gnu").unwrap(),
+            "custom-gcc"
+        );
+        assert_eq!(
+            command_env(&cmd, "CFLAGS_aarch64_unknown_linux_gnu").unwrap(),
+            "--sysroot=/custom"
+        );
+        assert_eq!(shell_argument("SDK's path"), "'SDK'\\''s path'");
+    }
 
     #[test]
     fn cross_sdk_links_without_the_host_c_runtime() {
