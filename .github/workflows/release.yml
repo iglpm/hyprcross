@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to rebuild and publish
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,6 +17,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
 jobs:
   build:
@@ -48,7 +54,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ format('refs/tags/{0}', env.RELEASE_TAG) }}
           submodules: recursive
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
@@ -67,7 +73,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang llvm lld pkg-config zip
 
+      - name: Build Windows binaries with MinGW
+        if: matrix.archive == 'zip'
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          case "$RUST_TARGET" in
+            x86_64-pc-windows-gnu) prefix=x86_64-w64-mingw32 ;;
+            i686-pc-windows-gnu) prefix=i686-w64-mingw32 ;;
+            *) exit 1 ;;
+          esac
+          sudo apt-get install -y "gcc-${prefix}"
+          target_key="${RUST_TARGET//-/_}"
+          export "CC_$target_key=$prefix-gcc"
+          export "AR_$target_key=$prefix-ar"
+          export "CARGO_TARGET_${target_key^^}_LINKER=$prefix-gcc"
+          cargo build --release --locked --target "$RUST_TARGET" -p hyprcross -p cargo-hyprcross
+
       - name: Build hyprcross and cargo-hyprcross locally first
+        if: matrix.archive != 'zip'
         env:
           RUSTFLAGS: "-D warnings"
         run: |
@@ -75,6 +99,7 @@ jobs:
           echo "$PWD/target/release" >> $GITHUB_PATH
 
       - name: Cross-compile target with hyprcross
+        if: matrix.archive != 'zip'
         run: |
           hyprcross build --release --locked --target ${{ matrix.target }} -p hyprcross -p cargo-hyprcross
 
@@ -127,7 +152,7 @@ jobs:
   publish-crates:
     name: Publish to Crates.io
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(inputs.release_tag || github.ref_name, 'v')
     runs-on: ubuntu-24.04
     steps:
       - name: Configure Git Credentials for Submodules
@@ -139,7 +164,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ format('refs/tags/{0}', env.RELEASE_TAG) }}
           submodules: recursive
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
@@ -164,7 +189,7 @@ jobs:
 
   publish:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(inputs.release_tag || github.ref_name, 'v')
     runs-on: ubuntu-24.04
     steps:
       - name: Configure Git Credentials for Submodules
@@ -176,7 +201,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ format('refs/tags/{0}', env.RELEASE_TAG) }}
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
       - name: Download all release assets
@@ -193,7 +218,7 @@ jobs:
       - name: Determine release type
         id: release_type
         run: |
-          tag="${GITHUB_REF_NAME}"
+          tag="$RELEASE_TAG"
           if [[ "$tag" == *"-rc"* || "$tag" == *"-beta"* || "$tag" == *"-alpha"* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
@@ -208,6 +233,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.IGLBOT_TOKEN || github.token }}
+          tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ steps.release_type.outputs.release_title }}
           files: dist/*
           body_path: notes.md
