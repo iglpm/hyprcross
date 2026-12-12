@@ -1,4 +1,4 @@
-//! hyprcross: cross-compile and cross-test Rust, with Rune or Cargo natively on the host,
+//! hyprcross: cross-compile and cross-test Rust, with Igel or Cargo natively on the host,
 //! linking with hyprlnk.
 
 pub mod builder;
@@ -12,6 +12,7 @@ pub mod help;
 pub mod host;
 pub mod hyprlnk_driver;
 pub mod macos;
+mod native_tools;
 pub mod qemu;
 pub mod sdk;
 pub mod targets;
@@ -49,8 +50,8 @@ pub fn run() -> Result<i32> {
     dispatch(args)
 }
 
-/// Run hyprcross inside another program (`rune cross`): `args` as hyprcross would get them,
-/// the first one naming the command (`rune cross`); the exit code.
+/// Run hyprcross inside another program (`igl cross`): `args` as hyprcross would get them,
+/// the first one naming the command (`igl cross`); the exit code.
 pub fn run_hosted(args: Vec<OsString>, host: host::Host) -> Result<i32> {
     host::set(host);
     dispatch(args)
@@ -293,7 +294,9 @@ fn list_targets(config: &Config, query: &[String]) {
         };
         let runner = match info.host_runner() {
             targets::Runner::None => {
-                if info.os == TargetOs::MacOS {
+                if info.links_without_c_toolchain() {
+                    "rust-lld · build only".to_string()
+                } else if info.os == TargetOs::MacOS {
                     "macOS SDK · hyprlnk".to_string()
                 } else if info.env == targets::TargetEnv::Msvc {
                     "MSVC SDK · hyprlnk".to_string()
@@ -312,6 +315,8 @@ fn list_targets(config: &Config, query: &[String]) {
             } else {
                 ui::dim(" · auto-SDK")
             }
+        } else if info.links_without_c_toolchain() {
+            String::new()
         } else {
             ui::dim(" · native")
         };

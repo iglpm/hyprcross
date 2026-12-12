@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Hyprcross Version
-      description: The version from the crash report (e.g. `2027.0.0-rc.1`)
+      description: The version from the crash report (e.g. `2027.1.0-rc.1`)
     validations:
       required: true
 

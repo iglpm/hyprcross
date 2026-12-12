@@ -1,4 +1,4 @@
-//! `hyprcross help`: a grouped overview in Rune's layout, and clap's help in Rune's colours.
+//! `hyprcross help`: a grouped overview in Igel's layout, and clap's help in Igel's colours.
 
 use crate::ui;
 use colored::Colorize;
@@ -99,7 +99,7 @@ fn overview() {
     let (version, about) = if host == "hyprcross" {
         (
             crate::VERSION.to_string(),
-            "cross-compile and cross-test Rust, with Rune or Cargo",
+            "cross-compile and cross-test Rust, with Igel or Cargo",
         )
     } else {
         (
@@ -143,7 +143,7 @@ fn overview() {
             "-t, --target <triple>",
             "Target to build for (else the default target)",
         ),
-        ("--builder <tool>", "auto, rune or cargo"),
+        ("--builder <tool>", "auto, igl or cargo"),
         ("--linker <linker>", "hyprlnk or default"),
         ("-q, --quiet", "Only print errors"),
         ("-v, --verbose", "Print the commands it runs"),
@@ -168,10 +168,10 @@ fn overview() {
 
 pub fn styles() -> clap::builder::Styles {
     use clap::builder::styling::{Ansi256Color, AnsiColor, Color, Style};
-    let violet = Some(Color::Ansi256(Ansi256Color(141)));
+    let quill = Some(Color::Ansi256(Ansi256Color(179)));
     clap::builder::Styles::styled()
-        .header(Style::new().bold().fg_color(violet))
-        .usage(Style::new().bold().fg_color(violet))
+        .header(Style::new().bold().fg_color(quill))
+        .usage(Style::new().bold().fg_color(quill))
         .literal(Style::new().bold())
         .placeholder(Style::new().dimmed())
         .valid(Style::new().fg_color(Some(Color::Ansi(AnsiColor::Green))))
@@ -188,7 +188,7 @@ pub fn examples(rows: &[(&str, &str)]) -> String {
     use clap::builder::styling::{Ansi256Color, Color, Style};
     let header = Style::new()
         .bold()
-        .fg_color(Some(Color::Ansi256(Ansi256Color(141))));
+        .fg_color(Some(Color::Ansi256(Ansi256Color(179))));
     let literal = Style::new().bold();
     let rows: Vec<(String, &str)> = rows
         .iter()
