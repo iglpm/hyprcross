@@ -12,6 +12,7 @@ pub mod help;
 pub mod host;
 pub mod hyprlnk_driver;
 pub mod macos;
+mod native_tools;
 pub mod qemu;
 pub mod sdk;
 pub mod targets;
@@ -293,7 +294,9 @@ fn list_targets(config: &Config, query: &[String]) {
         };
         let runner = match info.host_runner() {
             targets::Runner::None => {
-                if info.os == TargetOs::MacOS {
+                if info.links_without_c_toolchain() {
+                    "rust-lld · build only".to_string()
+                } else if info.os == TargetOs::MacOS {
                     "macOS SDK · hyprlnk".to_string()
                 } else if info.env == targets::TargetEnv::Msvc {
                     "MSVC SDK · hyprlnk".to_string()
@@ -312,6 +315,8 @@ fn list_targets(config: &Config, query: &[String]) {
             } else {
                 ui::dim(" · auto-SDK")
             }
+        } else if info.links_without_c_toolchain() {
+            String::new()
         } else {
             ui::dim(" · native")
         };
