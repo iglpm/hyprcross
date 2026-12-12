@@ -12,9 +12,9 @@ advertised target is built directly on the host.
 | Android | x86_64, i686, AArch64, ARMv7 | Android NDK SDK; build on the host |
 | FreeBSD | x86_64 | FreeBSD SDK; build on the host |
 | WASI | wasm32-wasip1 and wasm32-wasip2 | Rust sysroot; Wasmtime |
-| Bare metal | thumbv6m, thumbv7m, thumbv7em, thumbv7em-eabihf | Rust sysroot; build only |
+| Bare metal | x86_64-unknown-none, thumbv6m-none-eabi, thumbv7em-none-eabihf, riscv32imc-unknown-none-elf | Rust sysroot, optional C SDK |
 
-The exact 39-target list is the output of `hyprcross targets`. Install SDKs in advance with
+The full target list is the output of `hyprcross targets`. Install SDKs in advance with
 `hyprcross sdk install <target>`. Targets that need no external SDK use Rust's installed target
 standard library directly.
 

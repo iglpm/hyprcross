@@ -76,6 +76,7 @@ pub const ALL_TARGETS: &[&str] = &[
     "wasm32-wasip1",
     "wasm32-wasip2",
     "wasm32-unknown-unknown",
+    "x86_64-unknown-none",
     "thumbv6m-none-eabi",
     "thumbv7em-none-eabihf",
     "riscv32imc-unknown-none-elf",

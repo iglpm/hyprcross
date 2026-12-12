@@ -158,7 +158,7 @@ edit the docs in the repository, not in the wiki: the next sync overwrites wiki 
 
 1. Set `version` in `Cargo.toml`, `crates/cargo-hyprcross/Cargo.toml` (and `Cargo.lock`,
    with `cargo check`) and document the changes in `CHANGELOG.md`.
-2. Tag and push: `git tag v2027.0.0-rc.1 && git push origin v2027.0.0-rc.1`.
+2. Tag and push: `git tag v2027.1.0-rc.1 && git push origin v2027.1.0-rc.1`.
 
 The Release workflow cross-compiles `hyprcross` and `cargo-hyprcross` across the full matrix
 (Linux glibc/musl x86-64/aarch64/armv7/riscv64, macOS aarch64/x86-64, Windows MSVC/GNU, FreeBSD)
