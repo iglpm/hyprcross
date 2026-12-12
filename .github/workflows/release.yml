@@ -83,7 +83,7 @@ jobs:
             i686-pc-windows-gnu) prefix=i686-w64-mingw32 ;;
             *) exit 1 ;;
           esac
-          sudo apt-get install -y "gcc-${prefix}"
+          sudo apt-get install -y "gcc-mingw-w64-${prefix%%-*}"
           target_key="${RUST_TARGET//-/_}"
           export "CC_$target_key=$prefix-gcc"
           export "AR_$target_key=$prefix-ar"
