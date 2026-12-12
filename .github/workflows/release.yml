@@ -127,6 +127,7 @@ jobs:
   publish-crates:
     name: Publish to Crates.io
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - name: Configure Git Credentials for Submodules
@@ -162,7 +163,8 @@ jobs:
           cargo publish -p cargo-hyprcross --token "${{ secrets.CRATESIO_TOKEN }}"
 
   publish:
-    needs: [build, publish-crates]
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - name: Configure Git Credentials for Submodules
