@@ -1,6 +1,6 @@
 [package]
 name = "hyprcross"
-version = "2027.0.0-rc.2"
+version = "2027.1.0-rc.1"
 edition = "2024"
 
 license = "MIT OR Apache-2.0"
@@ -39,7 +39,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 dunce = "1.0"
 walkdir = "2"
-hyprlnk = { version = "2027.0.0", path = "hyprlnk", optional = true }
+hyprlnk = { version = "2027.1.0-rc.1", path = "hyprlnk", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

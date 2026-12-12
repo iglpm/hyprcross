@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           - name: linux
-            os: [self-hosted, Linux, X64, ci]
+            os: ubuntu-24.04
           - name: macos
             os: macos-latest
           - name: windows
@@ -33,19 +33,19 @@ jobs:
       - name: Configure Git Credentials for Submodules (Non-macOS)
         if: runner.os != 'macOS'
         env:
-          TOKEN: ${{ secrets.RUNIFIED_TOKEN || secrets.HYPRLNK_TOKEN || github.token }}
+          TOKEN: ${{ secrets.IGLBOT_TOKEN || github.token }}
         run: |
           git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
 
       # hyprlnk, which hyprcross links with, is a submodule.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
-          token: ${{ secrets.RUNIFIED_TOKEN || secrets.HYPRLNK_TOKEN || github.token }}
+          token: ${{ secrets.IGLBOT_TOKEN || github.token }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools
 
       - uses: Swatinem/rust-cache@v2
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build every advertised target and exercise installed SDKs and available runners.
 
-Run after `cargo build`: python3 scripts/test-targets.py --hyprcross target/debug/hyprcross
+Run after `cargo build` with `--hyprcross target/debug/hyprcross` or
+`--igl ../target/debug/igl` to exercise Igel's embedded cross command.
 Logs and machine-readable results are kept under --out. SDKs and Rust targets must
 already be installed, or hyprcross will offer its usual automatic installation.
 """
@@ -80,52 +81,78 @@ def can_run(target, host):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hyprcross", default=str(ROOT / "target/debug/hyprcross"))
-    parser.add_argument("--builder", default="cargo", choices=["cargo", "igl"])
+    executable = parser.add_mutually_exclusive_group()
+    executable.add_argument("--hyprcross", default=str(ROOT / "target/debug/hyprcross"))
+    executable.add_argument("--igl", help="Run the cross command embedded in this Igel executable")
+    parser.add_argument("--builder", choices=["cargo", "igl"])
     parser.add_argument("--target", action="append", help="Only test this target (repeatable)")
     parser.add_argument("--out", type=Path, default=ROOT / "target/target-matrix")
     parser.add_argument("--timeout", type=int, default=180)
-    parser.add_argument("--native", action="store_true", help="Also compile a C library against each SDK's headers with cc-rs")
+    parser.add_argument("--native", action="store_true", help="Also compile a target C library with cc-rs")
     args = parser.parse_args()
-    binary = str(Path(args.hyprcross).resolve())
+    prefix = [str(Path(args.igl or args.hyprcross).resolve())]
+    if args.igl:
+        prefix.append("cross")
+    builder = args.builder or ("igl" if args.igl else "cargo")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["XDG_CACHE_HOME"] = str(out / "cache")
     env["CARGO_TARGET_DIR"] = str(out / "build")
-    env["IGEL_HOME"] = str(out / "igel-home")
+    env.setdefault("IGEL_HOME", str(out / "igel-home"))
     env["CARGO_TERM_COLOR"] = "never"
     rustc = subprocess.check_output(["rustc", "-vV"], text=True)
     host = re.search(r"^host: (.+)$", rustc, re.M)[1]
     source = (ROOT / "src/targets.rs").read_text().split("pub const ALL_TARGETS:")[1].split("];", 1)[0]
     targets = args.target or re.findall(r'"([\w-]+)"', source)
     report = {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              "host": host, "rustc": rustc, "builder": args.builder, "native": args.native, "results": []}
+              "host": host, "rustc": rustc, "builder": builder, "native": args.native, "results": []}
     for target in targets:
-        native = args.native and "-none-" not in target and not target.startswith("wasm")
-        project = out / ("bare" if "-none-" in target else "native" if native else "std")
+        bare = target.endswith("-none") or "-none-" in target
+        freestanding = bare or target.startswith("wasm")
+        kind = "bare-x86_64" if target == "x86_64-unknown-none" else (
+            "bare" if bare else "wasm" if freestanding else "std"
+        )
+        project = out / (f"native-{kind}" if args.native else kind)
         (project / "src").mkdir(parents=True, exist_ok=True)
         (project / "Cargo.toml").write_text(
             '[package]\nname = "hyprcross-smoke"\nversion = "0.0.0"\nedition = "2024"\n'
-            '[workspace]\n[profile.dev]\npanic = "abort"\n' if "-none-" in target else
+            '[workspace]\n[profile.dev]\npanic = "abort"\n' if bare else
             '[package]\nname = "hyprcross-smoke"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n')
-        (project / "src/main.rs").write_text(BARE_PROGRAM if "-none-" in target else STD_PROGRAM)
-        if native:
+        source = BARE_PROGRAM if bare else STD_PROGRAM
+        if args.native:
             with (project / "Cargo.toml").open("a") as manifest:
                 manifest.write('[build-dependencies]\ncc = "1"\n')
             (project / "build.rs").write_text('fn main() { cc::Build::new().file("probe.c").compile("sdk_probe"); }\n')
-            (project / "probe.c").write_text('#include <stdint.h>\n#include <stdlib.h>\n#include <stdio.h>\n#include <string.h>\nint sdk_answer(void) { return (int)strlen("SDK") + 39; }\n')
-            (project / "src/main.rs").write_text(STD_PROGRAM.replace(
-                'fn main() {', 'unsafe extern "C" { fn sdk_answer() -> i32; }\nfn main() {\n    assert_eq!(unsafe { sdk_answer() }, 42);', 1))
+            c_source = (
+                'int sdk_answer(void) { return 42; }\n' if freestanding else
+                '#include <stdint.h>\n#include <stdlib.h>\n#include <stdio.h>\n#include <string.h>\n'
+                'int sdk_answer(void) { return (int)strlen("SDK") + 39; }\n')
+            if target == "x86_64-unknown-none":
+                c_source = ('#if __STDC_HOSTED__ || defined(__SSE__) || defined(__MMX__) || !defined(__code_model_kernel__)\n'
+                            '#error Expected freestanding x86-64 kernel compiler defaults\n'
+                            '#endif\n' + c_source)
+            (project / "probe.c").write_text(c_source)
+            declaration = 'unsafe extern "C" { fn sdk_answer() -> i32; }\n'
+            if bare:
+                # Reference the library from the entry point even on targets without std.
+                source += declaration
+                source = source.replace(
+                    'fn _start() -> ! {', 'fn _start() -> ! { let _ = unsafe { sdk_answer() };', 1)
+            else:
+                source = source.replace(
+                    'fn main() {', declaration + 'fn main() {\n    assert_eq!(unsafe { sdk_answer() }, 42);', 1)
+        (project / "src/main.rs").write_text(source)
         result = {"target": target}
-        if "-none-" not in target and not target.startswith("wasm"):
-            result["sdk"] = run([binary, "sdk", "install", target], project, env,
+        if not freestanding:
+            result["sdk"] = run(prefix + ["sdk", "install", target], project, env,
                                 out / f"{target}.sdk.log", args.timeout)
-        command = [binary, "build", "--builder", args.builder, "-t", target, "--offline"]
-        result["build"] = run(command, project, env, out / f"{target}.build.log", args.timeout)
+        command = ["--builder", builder, "-t", target, "--offline"]
+        result["build"] = run(prefix + ["build"] + command, project, env,
+                              out / f"{target}.build.log", args.timeout)
         if result["build"]["status"] == "pass" and can_run(target, host):
-            command[1] = "run"
-            result["run"] = run(command, project, env, out / f"{target}.run.log", args.timeout)
+            result["run"] = run(prefix + ["run"] + command, project, env,
+                                out / f"{target}.run.log", args.timeout)
         else:
             result["run"] = {"status": "skip", "reason": "build failed" if result["build"]["status"] != "pass" else "no compatible runner installed"}
         report["results"].append(result)
