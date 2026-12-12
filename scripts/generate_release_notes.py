@@ -28,7 +28,7 @@ def main():
             pass
 
     if not tag:
-        tag = "v2027.0.0-rc.1"
+        tag = "v2027.1.0-rc.1"
 
     version = tag.lstrip("v")
     base_url = f"https://github.com/runepm/hyprcross/releases/download/{tag}"
