@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn default_path_ends_with_macosx_sdk() {
         let p = default_sdk_path();
-        assert!(p.ends_with("sdks/MacOSX.sdk") || p.ends_with(r"sdks\MacOSX.sdk"));
+        assert_eq!(p, crate::sdk::sdk_path_for_target("aarch64-apple-darwin"));
     }
 
     #[test]
