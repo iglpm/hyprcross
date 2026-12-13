@@ -139,13 +139,12 @@ fn native_sdk_flags(target: &TargetInfo, sdk: &Path) -> String {
 
 /// A flattened SDK does not have a GCC installation for Clang to discover.
 fn native_sdk_cxx_flags(target: &TargetInfo, sdk: &Path) -> String {
-    use crate::targets::{TargetEnv, TargetOs};
+    use crate::targets::TargetOs;
 
     let root = sdk.join("usr/include/c++");
     let includes = if target.os == TargetOs::MacOS && root.join("v1/vector").is_file() {
         vec![root.join("v1")]
-    } else if target.env == TargetEnv::Musl
-        && let Some(prefix) = target.tool_prefix()
+    } else if let Some(prefix) = target.tool_prefix()
         && let Some(version) = std::fs::read_dir(&root)
             .ok()
             .into_iter()
