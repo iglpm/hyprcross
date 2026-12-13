@@ -13,7 +13,7 @@ hyprcross CLI
 ```
 
 SDKs live under the platform data directory, normally
-`~/.local/share/hyprcross/sdks/<target>`. `HYPRCROSS_SDK_DIR` changes the SDK store;
+`~/.local/share/hyprcross/sdks/<sdk-release>/<target>`. `HYPRCROSS_SDK_DIR` changes the SDK store;
 `HYPRCROSS_SDK_PATH` or `HYPRCROSS_SDK_PATH_<TARGET>` selects an existing SDK.
 
 Linux targets use an SDK sysroot and `ld.lld` where supported. PowerPC64 big-endian and

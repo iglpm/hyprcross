@@ -13,10 +13,7 @@ pub use crate::sdk::{MACOS_SDK_FALLBACK_URL, MACOS_SDK_PRIMARY_URL};
 
 /// The default filesystem location for the cached macOS SDK.
 pub fn default_sdk_path() -> PathBuf {
-    crate::config::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("sdks")
-        .join("MacOSX.sdk")
+    crate::sdk::default_sdks_dir().join("MacOSX.sdk")
 }
 
 /// Checks whether `path` contains a valid macOS SDK structure.

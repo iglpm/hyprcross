@@ -11,13 +11,14 @@ use crate::builder::find_executable;
 use crate::targets::{TargetInfo, TargetOs};
 use crate::ui;
 
-pub const DEFAULT_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.0.3";
-pub const FALLBACK_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.0.2";
+const SDK_RELEASE: &str = "v2027.1.1";
+pub const DEFAULT_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.1.1";
+pub const FALLBACK_SDK_REPO: &str = "https://github.com/iglsh/sdks/releases/download/v2027.1.0";
 
 pub const MACOS_SDK_PRIMARY_URL: &str =
-    "https://github.com/iglsh/sdks/releases/download/v2027.0.3/MacOSX.sdk.tar.xz";
+    "https://github.com/iglsh/sdks/releases/download/v2027.1.1/MacOSX.sdk.tar.xz";
 pub const MACOS_SDK_FALLBACK_URL: &str =
-    "https://github.com/iglsh/sdks/releases/download/v2027.0.2/MacOSX.sdk.tar.xz";
+    "https://github.com/iglsh/sdks/releases/download/v2027.1.0/MacOSX.sdk.tar.xz";
 
 #[derive(Debug, Clone)]
 pub struct TargetSdkDef {
@@ -315,6 +316,7 @@ pub fn default_sdks_dir() -> PathBuf {
     crate::config::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("sdks")
+        .join(SDK_RELEASE)
 }
 
 /// Find SDK definition for a given target triple.
