@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2027.1.0-rc.3] - 2026-12-13
+
+- Fetch the rebuilt platform SDKs from a versioned cache.
+- Include the Hyprlnk response-file fix for Windows-hosted cross builds.
+
 ## [2027.1.0-rc.2] - 2026-12-13
 
 - Use the published target SDKs for native C++ libraries and macOS frameworks.

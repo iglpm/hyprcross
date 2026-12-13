@@ -96,7 +96,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cargo-hyprcross"
-version = "2027.1.0-rc.2"
+version = "2027.1.0-rc.3"
 dependencies = [
  "hyprcross",
 ]
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "hyprcross"
-version = "2027.1.0-rc.2"
+version = "2027.1.0-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "hyprlnk"
-version = "2027.1.0-rc.2"
+version = "2027.1.0-rc.3"
 dependencies = [
  "hashbrown",
  "libc",

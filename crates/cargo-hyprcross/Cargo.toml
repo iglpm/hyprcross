@@ -1,6 +1,6 @@
 [package]
 name = "cargo-hyprcross"
-version = "2027.1.0-rc.2"
+version = "2027.1.0-rc.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
@@ -18,5 +18,5 @@ name = "cargo-hyprcross"
 path = "src/main.rs"
 
 [dependencies]
-hyprcross = { version = "=2027.1.0-rc.2", path = "../.." }
+hyprcross = { version = "=2027.1.0-rc.3", path = "../.." }
 
